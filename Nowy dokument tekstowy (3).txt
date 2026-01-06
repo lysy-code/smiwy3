@@ -1,0 +1,384 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * File Name          : freertos.c
+  * Description        : Code for freertos applications
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2025 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+
+/* Includes ------------------------------------------------------------------*/
+#include "FreeRTOS.h"
+#include "task.h"
+#include "main.h"
+#include "cmsis_os.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "ssd1306_fonts.h"
+#include "ssd1306.h"
+#include "cmsis_os2.h"
+#include "usart.h"
+#include <stdio.h>
+#include <string.h>
+#include <accelerometer.h>
+#include <stdlib.h>
+#include "event_groups.h"
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+typedef StaticSemaphore_t osStaticSemaphoreDef_t;
+typedef StaticEventGroup_t osStaticEventGroupDef_t;
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+#define GAME_RUNNING_BIT  (1 << 0)
+#define GAME_OVER_BIT     (1 << 1)
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+/* USER CODE BEGIN Variables */
+char text[] = "Press BUTTON";
+extern uint8_t stan;
+extern uint8_t stan_2;
+extern uint8_t i;
+extern uint8_t j;
+extern uint8_t k;
+extern uint8_t l;
+uint8_t black_screen = 0;
+uint8_t program_start = 0;
+extern uint8_t interrupt_flag;
+extern uint8_t is_dma_done;
+EventGroupHandle_t gameEventGroup;
+QueueHandle_t scoreQueueHandle;
+osThreadId_t gameTimerTaskHandle;
+extern float Angle_X;
+extern float Angle_Y;
+/* USER CODE END Variables */
+/* Definitions for MeasurementTask */
+osThreadId_t MeasurementTaskHandle;
+const osThreadAttr_t MeasurementTask_attributes = {
+  .name = "MeasurementTask",
+  .stack_size = 128 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal,
+};
+/* Definitions for DisplayTask */
+osThreadId_t DisplayTaskHandle;
+const osThreadAttr_t DisplayTask_attributes = {
+  .name = "DisplayTask",
+  .stack_size = 256 * 4,
+  .priority = (osPriority_t) osPriorityLow,
+};
+/* Definitions for DataReady */
+osSemaphoreId_t DataReadyHandle;
+osStaticSemaphoreDef_t DataReadyControlBlock;
+const osSemaphoreAttr_t DataReady_attributes = {
+  .name = "DataReady",
+  .cb_mem = &DataReadyControlBlock,
+  .cb_size = sizeof(DataReadyControlBlock),
+};
+/* Definitions for I2C_DMA_Semaphore */
+osSemaphoreId_t I2C_DMA_SemaphoreHandle;
+osStaticSemaphoreDef_t I2C_DMA_SemaphoreControlBlock;
+const osSemaphoreAttr_t I2C_DMA_Semaphore_attributes = {
+  .name = "I2C_DMA_Semaphore",
+  .cb_mem = &I2C_DMA_SemaphoreControlBlock,
+  .cb_size = sizeof(I2C_DMA_SemaphoreControlBlock),
+};
+/* Definitions for DataEvent */
+osEventFlagsId_t DataEventHandle;
+osStaticEventGroupDef_t DataEventControlBlock;
+const osEventFlagsAttr_t DataEvent_attributes = {
+  .name = "DataEvent",
+  .cb_mem = &DataEventControlBlock,
+  .cb_size = sizeof(DataEventControlBlock),
+};
+/* Definitions for DisplayEvent */
+osEventFlagsId_t DisplayEventHandle;
+osStaticEventGroupDef_t DisplayEventControlBlock;
+const osEventFlagsAttr_t DisplayEvent_attributes = {
+  .name = "DisplayEvent",
+  .cb_mem = &DisplayEventControlBlock,
+  .cb_size = sizeof(DisplayEventControlBlock),
+};
+/* Definitions for ButtonEvent */
+osEventFlagsId_t ButtonEventHandle;
+osStaticEventGroupDef_t ButtonEventControlBlock;
+const osEventFlagsAttr_t ButtonEvent_attributes = {
+  .name = "ButtonEvent",
+  .cb_mem = &ButtonEventControlBlock,
+  .cb_size = sizeof(ButtonEventControlBlock),
+};
+
+/* Private function prototypes -----------------------------------------------*/
+/* USER CODE BEGIN FunctionPrototypes */
+void Measure(void);
+void Read_ADXL345_I2C_DMA(void);
+void StartGameTimerTask(void *argument);
+/* USER CODE END FunctionPrototypes */
+
+void MeasurementTask_Init(void *argument);
+void DisplayTask_Init(void *argument);
+
+void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
+
+/**
+  * @brief  FreeRTOS initialization
+  * @param  None
+  * @retval None
+  */
+void MX_FREERTOS_Init(void) {
+  /* USER CODE BEGIN Init */
+	gameEventGroup = xEventGroupCreate();
+	configASSERT(gameEventGroup != NULL);
+	xEventGroupSetBits(gameEventGroup, GAME_RUNNING_BIT);
+  /* USER CODE END Init */
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* Create the semaphores(s) */
+  /* creation of DataReady */
+  DataReadyHandle = osSemaphoreNew(1, 0, &DataReady_attributes);
+
+  /* creation of I2C_DMA_Semaphore */
+  I2C_DMA_SemaphoreHandle = osSemaphoreNew(1, 0, &I2C_DMA_Semaphore_attributes);
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+	scoreQueueHandle = xQueueCreate(1, sizeof(uint32_t));
+	configASSERT(scoreQueueHandle != NULL);
+  /* USER CODE END RTOS_QUEUES */
+
+  /* Create the thread(s) */
+  /* creation of MeasurementTask */
+  MeasurementTaskHandle = osThreadNew(MeasurementTask_Init, NULL, &MeasurementTask_attributes);
+
+  /* creation of DisplayTask */
+  DisplayTaskHandle = osThreadNew(DisplayTask_Init, NULL, &DisplayTask_attributes);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+ const osThreadAttr_t gameTimerTask_attributes = {
+  .name = "GameTimerTask",
+  .priority = (osPriority_t) osPriorityLow,
+  .stack_size = 256 * 4
+};
+
+osThreadNew(StartGameTimerTask, NULL, &gameTimerTask_attributes);
+  /* USER CODE END RTOS_THREADS */
+
+  /* Create the event(s) */
+  /* creation of DataEvent */
+  DataEventHandle = osEventFlagsNew(&DataEvent_attributes);
+
+  /* creation of DisplayEvent */
+  DisplayEventHandle = osEventFlagsNew(&DisplayEvent_attributes);
+
+  /* creation of ButtonEvent */
+  ButtonEventHandle = osEventFlagsNew(&ButtonEvent_attributes);
+
+  /* USER CODE BEGIN RTOS_EVENTS */
+  /* add events, ... */
+  osEventFlagsClear(DataEventHandle, 0x01);
+  osEventFlagsClear(DisplayEventHandle, 0x01);
+  osEventFlagsClear(ButtonEventHandle, 0x01);
+  /* USER CODE END RTOS_EVENTS */
+
+}
+
+/* USER CODE BEGIN Header_MeasurementTask_Init */
+/**
+  * @brief  Function implementing the MeasurementTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_MeasurementTask_Init */
+void MeasurementTask_Init(void *argument)
+{
+  /* USER CODE BEGIN MeasurementTask_Init */
+  /* Infinite loop */
+  for(;;)
+  {
+	  if(!program_start) {
+		  HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, GPIO_PIN_RESET);
+		  osEventFlagsWait(ButtonEventHandle, 0x01, osFlagsWaitAny, osWaitForever);
+		  program_start = 1;
+	  } else {
+		  static uint8_t active = 0;
+		  if(!active){
+			  active = 1;
+			  osEventFlagsSet(DataEventHandle, 0x01);
+		  }
+		  osEventFlagsWait(DataEventHandle, 0x01, osFlagsWaitAny, osWaitForever);
+		  HAL_GPIO_WritePin(LED3_GPIO_Port, LED3_Pin, GPIO_PIN_SET);
+		  Read_ADXL345_I2C_DMA();
+		  osDelay(10);
+	  }
+
+  }
+  /* USER CODE END MeasurementTask_Init */
+}
+
+/* USER CODE BEGIN Header_DisplayTask_Init */
+/**
+* @brief Function implementing the DisplayTask thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_DisplayTask_Init */
+void DisplayTask_Init(void *argument)
+{
+  /* USER CODE BEGIN DisplayTask_Init */
+  /* Infinite loop */
+
+			uint32_t finalTime;
+
+			if (xQueueReceive(scoreQueueHandle, &finalTime, 0) == pdPASS)
+			{
+				ssd1306_Fill(Black);
+				ssd1306_SetCursor(0, 0);
+				ssd1306_WriteString("GAME OVER", Font_7x10, White);
+
+				char buf[20];
+				sprintf(buf, "Time: %lu ms", finalTime);
+				ssd1306_SetCursor(0, 20);
+				ssd1306_WriteString(buf, Font_7x10, White);
+
+				ssd1306_UpdateScreen();
+			}
+
+  for(;;)
+  {
+	  /*if(!black_screen) {
+		  black_screen = 1;
+		  ssd1306_SetCursor(24,16);
+		  ssd1306_WriteString(text, Font_7x10, White);  // Wyświetlenie tekstu
+	  } else {
+		  black_screen = 0;
+		  ssd1306_Fill(Black);
+	  }*/
+	  osEventFlagsWait(DisplayEventHandle, 0x01, osFlagsWaitAny, osWaitForever);
+	  if((Angle_X > -5.0 && Angle_X < 5.0) || (Angle_Y > -5.0 && Angle_Y < 5.0)) {
+		  stan = 1;
+	  }
+	  else {
+		  stan = 0;
+	  }
+
+	  if(!stan) {
+		  if(Angle_X > 0.0 && Angle_Y > 0.0) {
+			  if(j < 128 && k > 0) {
+				  i++;
+				  j++;
+				  k--;
+				  l--;
+			  }
+		  } else if(Angle_X < 0.0 && Angle_Y > 0.0) {
+			  if(i > 0 && k > 0) {
+				  i--;
+				  j--;
+				  k--;
+				  l--;
+			  }
+		  } else if(Angle_X < 0.0 && Angle_Y < 0.0) {
+			  if(i > 0 && l < 64) {
+				  i--;
+				  j--;
+				  k++;
+				  l++;
+			  }
+		  } else if(Angle_X > 0.0 && Angle_Y < 0.0) {
+			  if(j < 128 && l < 64)	{
+				  i++;
+				  j++;
+				  k++;
+				  l++;
+			  }
+		  }
+	  } else {
+		  if(abs(Angle_X) > abs(Angle_Y))
+			  stan_2 = 0;
+		  else
+			  stan_2 = 1;
+
+			 if(!stan_2) {
+				  if(Angle_X > 0.0) {
+					  if(j < 128) {
+						  i++;
+						  j++;
+					  }
+				  } else if(Angle_X < 0.0) {
+					  if(i > 0) {
+						  i--;
+						  j--;
+					  }
+				  }
+			  } else {
+				  if(Angle_Y < 0.0) {
+					  if(l < 64) {
+						  k++;
+						  l++;
+					  }
+				  } else if(Angle_Y > 0.0) {
+					  if(k > 0) {
+						  k--;
+						  l--;
+					  }
+				  }
+			  }
+	  }
+	  if(i == 0 || k == 0 || j == 128 || l == 64)
+		  program_start = 0;
+
+
+	  ssd1306_Fill(Black);
+	  ssd1306_FillRectangle(i,k,j,l, White);
+
+	  if(!program_start) {
+		  osEventFlagsClear(ButtonEventHandle, 0x01);
+		  osEventFlagsClear(DisplayEventHandle, 0x01);
+		  i = 32;
+		  j = 48;
+		  k = 32;
+		  l = 48;
+		  ssd1306_SetCursor(32,32);
+		  ssd1306_WriteString("Game over.", Font_7x10, White);
+	  }
+
+	  ssd1306_UpdateScreen();
+	  osDelay(40);
+  }
+  /* USER CODE END DisplayTask_Init */
+}
+
+/* Private application code --------------------------------------------------*/
+/* USER CODE BEGIN Application */
+
+/* USER CODE END Application */
+
